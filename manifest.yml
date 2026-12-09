@@ -1,0 +1,122 @@
+﻿modules:
+  rovo:agent:
+    - key: contract-renewal-auditor-agent
+      name: ContractGuard Auditor
+      description: Scans Confluence vendor contracts, calculates auto-renewal cutoff deadlines, creates Jira risk alerts, and drafts vendor cancellation or renegotiation notices.
+      prompt: src/prompt.txt
+      conversationStarters:
+        - Audit all vendor contracts and flag renewal risks
+        - Draft a cancellation notice for Cloud Scale Hosting
+        - Draft a rate renegotiation email for Cloud Scale Hosting
+      actions:
+        - fetch-vendor-contracts
+        - audit-and-track-contract
+        - draft-vendor-notice
+
+  action:
+    - key: fetch-vendor-contracts
+      name: Fetch Vendor Contracts from Confluence
+      function: fetchContracts
+      actionVerb: GET
+      description: Fetches all Confluence pages labeled 'vendor-contract' along with their full body text and URLs.
+
+    - key: audit-and-track-contract
+      name: Audit Contract Risk and Create Jira Ticket
+      function: auditContract
+      actionVerb: CREATE
+      description: Calculates exact cancellation cutoff date, assigns risk level (CRITICAL/WARNING/SAFE), saves to storage, and creates a Jira alert ticket.
+      inputs:
+        vendorName:
+          title: Vendor Name
+          type: string
+          required: true
+          description: Name of the software vendor or supplier
+        annualCost:
+          title: Annual Cost USD
+          type: number
+          required: true
+          description: Annual contract value in USD (numbers only)
+        renewalDate:
+          title: Renewal Date
+          type: string
+          required: true
+          description: Contract renewal date in YYYY-MM-DD format
+        noticePeriodDays:
+          title: Cancellation Notice Days
+          type: number
+          required: true
+          description: Days prior to renewal date required to cancel auto-renewal
+        confluencePageUrl:
+          title: Confluence Page URL
+          type: string
+          required: true
+          description: URL or path of the Confluence contract page
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: false
+          description: Optional Jira project key where the alert ticket should be created
+
+    - key: draft-vendor-notice
+      name: Draft Vendor Cancellation or Renegotiation Notice
+      function: draftVendorNotice
+      actionVerb: CREATE
+      description: Generates a formal vendor non-renewal/cancellation or rate renegotiation notice from stored contract terms and logs it as a comment on the linked Jira alert ticket.
+      inputs:
+        vendorName:
+          title: Vendor Name
+          type: string
+          required: true
+          description: Name of the vendor to draft the notice for
+        noticeType:
+          title: Notice Type
+          type: string
+          required: false
+          description: Either 'cancellation' (default) or 'renegotiation'
+
+  jira:projectPage:
+    - key: contract-radar-page
+      title: Contract Radar
+      resource: contract-radar-ui
+      resolver:
+        function: dashboardResolver
+      render: native
+
+  scheduledTrigger:
+    - key: daily-contract-audit-trigger
+      function: scheduledAuditFn
+      interval: day
+
+  function:
+    - key: fetchContracts
+      handler: index.fetchContracts
+    - key: auditContract
+      handler: index.auditContract
+    - key: draftVendorNotice
+      handler: index.draftVendorNotice
+    - key: scheduledAuditFn
+      handler: index.scheduledAudit
+    - key: dashboardResolver
+      handler: index.handler
+
+resources:
+  - key: contract-radar-ui
+    path: src/frontend/index.jsx
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:confluence-content.summary
+    - read:page:confluence
+    - search:confluence
+    - storage:app
+
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/f82c9c4d-fa8f-4ed8-8bd6-926af385d1e1
+
+
