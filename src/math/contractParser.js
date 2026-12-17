@@ -1,7 +1,7 @@
 /**
  * Deterministic parser for vendor contract Confluence pages.
  * Handles prose ("Vendor: X"), Confluence tables ("Vendor | X"),
- * monthly vs. annual pricing, and ISO or text-formatted dates.
+ * monthly vs. annual pricing, ISO or text-formatted dates, and category inference.
  */
 
 const MONTHS = {
@@ -18,6 +18,16 @@ const MONTHS = {
   nov: '11', november: '11',
   dec: '12', december: '12',
 };
+
+const CATEGORY_RULES = [
+  { category: 'Cloud Infrastructure', pattern: /\b(cloud|aws|azure|gcp|hosting|server|compute|scale)\b/i },
+  { category: 'Observability & Monitoring', pattern: /\b(datadog|data\s*dog|monitoring|observability|sentry|splunk|new\s*relic)\b/i },
+  { category: 'Design & Creative', pattern: /\b(figma|adobe|canva|sketch|design|miro)\b/i },
+  { category: 'Collaboration & Comms', pattern: /\b(slack|zoom|teams|notion|loom|intercom)\b/i },
+  { category: 'Security & Identity', pattern: /\b(okta|auth0|crowdstrike|1password|snyk|security|sso)\b/i },
+  { category: 'Sales & CRM', pattern: /\b(salesforce|hubspot|pipedrive|crm|gong|outreach)\b/i },
+  { category: 'DevTools & CI/CD', pattern: /\b(github|gitlab|vercel|circleci|docker|linear|postman)\b/i },
+];
 
 function normalizeDate(raw) {
   if (!raw) return null;
@@ -49,7 +59,7 @@ function normalizeDate(raw) {
 function parseVendorName(title, text) {
   // Handles both "Vendor Name: Cloud Scale Hosting" and table cells "Vendor Name Cloud Scale Hosting"
   const labelMatch = text.match(
-    /(?:Vendor(?:\s*Name)?|Provider|Supplier|Counterparty)\s*[:\-]?\s*([A-Za-z0-9 &.,'-]{2,60}?)(?=\s+(?:Annual\s*Cost|Renewal\s*Date|Notice\s*Period|Cancellation\s*Notice|Effective\s*Date|Contract\s*Value|Monthly\s*Cost|$))/i
+    /(?:Vendor(?:\s*Name)?|Provider|Supplier|Counterparty)\s*[:\-]?\s*([A-Za-z0-9 &.,'-]{2,60}?)(?=\s+(?:Annual\s*Cost|Renewal\s*Date|Notice\s*Period|Cancellation\s*Notice|Effective\s*Date|Contract\s*Value|Monthly\s*Cost|Category|$))/i
   );
   if (labelMatch?.[1]) {
     return labelMatch[1].trim();
@@ -130,6 +140,26 @@ function parseNoticeDays(text) {
   return 30;
 }
 
+function parseCategory(title, text) {
+  // 1) Explicit "Category: ..." field in Confluence page
+  const labeled = text.match(
+    /(?:Category|Software\s*Type|Department|Tool\s*Type)\s*[:\-]?\s*([A-Za-z &/\-]{3,40}?)(?=\s+(?:Annual\s*Cost|Renewal\s*Date|Notice\s*Period|Vendor|Effective\s*Date|$))/i
+  );
+  if (labeled?.[1]) {
+    return labeled[1].trim();
+  }
+
+  // 2) Smart keyword inference across title + content
+  const haystack = `${title || ''} ${text || ''}`;
+  for (const rule of CATEGORY_RULES) {
+    if (rule.pattern.test(haystack)) {
+      return rule.category;
+    }
+  }
+
+  return null;
+}
+
 export function parseContractPage(page) {
   const text = String(page?.content || '');
   return {
@@ -137,6 +167,7 @@ export function parseContractPage(page) {
     annualCost: parseAnnualCost(text),
     renewalDate: parseRenewalDate(text),
     noticeDays: parseNoticeDays(text),
+    category: parseCategory(page?.title, text),
     confluenceUrl: page?.confluencePageUrl || '',
   };
 }

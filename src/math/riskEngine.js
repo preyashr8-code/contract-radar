@@ -24,6 +24,73 @@ function parseDateUtc(value) {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
 }
 
+/**
+ * Computes a weighted 0–100 Urgency Score and plain-English reasons.
+ * Breakdown:
+ *  - Deadline Proximity: 0–50 pts
+ *  - Annual Financial Exposure: 0–35 pts
+ *  - Notice-Window Friction / Auto-Renew Penalty: 0–15 pts
+ */
+function calculateUrgency(daysRemaining, cost, noticeDays, isOverdue) {
+  const reasons = [];
+
+  // 1. Deadline Proximity (0–50 pts)
+  let timePts = 0;
+  if (isOverdue) {
+    timePts = 50;
+    reasons.push(`Cancellation window closed ${formatDays(Math.abs(daysRemaining))} ago.`);
+  } else if (daysRemaining <= 7) {
+    timePts = 46;
+    reasons.push(`Extreme deadline pressure: only ${formatDays(daysRemaining)} left to cancel.`);
+  } else if (daysRemaining <= 14) {
+    timePts = 38;
+    reasons.push(`Critical window: ${formatDays(daysRemaining)} until auto-renewal lock-in.`);
+  } else if (daysRemaining <= 30) {
+    timePts = 26;
+    reasons.push(`Upcoming deadline in ${formatDays(daysRemaining)}.`);
+  } else if (daysRemaining <= 45) {
+    timePts = 18;
+    reasons.push(`Review recommended soon (${formatDays(daysRemaining)} remaining).`);
+  } else if (daysRemaining <= 90) {
+    timePts = 8;
+  } else {
+    timePts = 2;
+  }
+
+  // 2. Financial Exposure (0–35 pts)
+  let costPts = 0;
+  if (cost >= 50000) {
+    costPts = 35;
+    reasons.push(`High annual spend exposure ($${cost.toLocaleString('en-US')}/yr).`);
+  } else if (cost >= 25000) {
+    costPts = 26;
+    reasons.push(`Material annual spend ($${cost.toLocaleString('en-US')}/yr).`);
+  } else if (cost >= 10000) {
+    costPts = 17;
+  } else if (cost >= 3000) {
+    costPts = 10;
+  } else {
+    costPts = 4;
+  }
+
+  // 3. Notice-Window Friction (0–15 pts)
+  let noticePts = 0;
+  if (noticeDays >= 60) {
+    noticePts = 15;
+    reasons.push(`Strict ${noticeDays}-day cancellation notice requirement.`);
+  } else if (noticeDays >= 30) {
+    noticePts = 10;
+    if (daysRemaining <= 45) {
+      reasons.push(`Requires ${noticeDays}-day advance notice.`);
+    }
+  } else if (noticeDays >= 14) {
+    noticePts = 5;
+  }
+
+  const urgencyScore = Math.min(100, Math.round(timePts + costPts + noticePts));
+  return { urgencyScore, riskReasons: reasons };
+}
+
 export function evaluateContract(contract) {
   const renewalObj = parseDateUtc(contract.renewalDate);
   const rawNotice = contract.noticeDays;
@@ -45,7 +112,10 @@ export function evaluateContract(contract) {
       riskLevel: 'UNKNOWN',
       isOverdue: false,
       message: `${vendor}: missing or invalid renewal date / notice period.`,
+      urgencyBadge: 'Needs Review',
       riskScore: 0,
+      urgencyScore: 0,
+      riskReasons: ['Missing or invalid renewal date or notice period in Confluence page.'],
       jiraPriority: JIRA_PRIORITY.UNKNOWN,
     };
   }
@@ -65,15 +135,21 @@ export function evaluateContract(contract) {
   const costText = `$${cost.toLocaleString('en-US')}`;
 
   let message;
+  let urgencyBadge;
   if (isOverdue) {
     message = `${vendor}: cancellation window closed ${formatDays(Math.abs(daysRemaining))} ago. ${costText} will auto-renew unless you negotiate.`;
+    urgencyBadge = `OVERDUE ${Math.abs(daysRemaining)}d`;
   } else if (daysRemaining === 0) {
     message = `${vendor}: cancel TODAY (${cutoffDate}) or ${costText} will auto-renew.`;
+    urgencyBadge = 'DUE TODAY';
   } else {
     message = `${vendor}: cancel by ${cutoffDate} (${formatDays(daysRemaining)} left) or ${costText} will auto-renew.`;
+    urgencyBadge = riskLevel === 'SAFE' ? `Safe (${daysRemaining}d)` : `Cancel in ${daysRemaining}d`;
   }
 
+  // Legacy score kept for full compatibility with existing sorting/UI
   const riskScore = Math.round(cost / Math.max(daysRemaining, 1));
+  const { urgencyScore, riskReasons } = calculateUrgency(daysRemaining, cost, noticeDays, isOverdue);
 
   return {
     ...contract,
@@ -84,7 +160,10 @@ export function evaluateContract(contract) {
     riskLevel,
     isOverdue,
     message,
+    urgencyBadge,
     riskScore,
+    urgencyScore,
+    riskReasons,
     jiraPriority: JIRA_PRIORITY[riskLevel],
   };
 }
@@ -93,6 +172,9 @@ export function summarizePortfolio(evaluatedContracts) {
   let totalSpend = 0;
   let atRiskSpend = 0;
   let criticalCount = 0;
+  let overdueCount = 0;
+  let urgencyTotal = 0;
+  let scoredCount = 0;
 
   const spendByTier = {
     Critical: 0,
@@ -100,9 +182,18 @@ export function summarizePortfolio(evaluatedContracts) {
     Safe: 0,
   };
 
+  // Optional category overlap tracker (activates automatically if contracts include `category`)
+  const categoryMap = new Map();
+
   for (const item of evaluatedContracts) {
     const cost = parseCost(item.annualCost);
     totalSpend += cost;
+
+    if (item.isOverdue) overdueCount += 1;
+    if (typeof item.urgencyScore === 'number' && item.riskLevel !== 'UNKNOWN') {
+      urgencyTotal += item.urgencyScore;
+      scoredCount += 1;
+    }
 
     if (item.riskLevel === 'CRITICAL') {
       atRiskSpend += cost;
@@ -114,11 +205,21 @@ export function summarizePortfolio(evaluatedContracts) {
     } else if (item.riskLevel === 'SAFE') {
       spendByTier.Safe += cost;
     }
+
+    if (item.category) {
+      const key = String(item.category).trim().toLowerCase();
+      if (!categoryMap.has(key)) categoryMap.set(key, []);
+      categoryMap.get(key).push(item.vendorName || item.vendor || 'Unknown');
+    }
   }
+
+  const overlappingCategories = [...categoryMap.entries()]
+    .filter(([, vendors]) => vendors.length > 1)
+    .map(([category, vendors]) => ({ category, vendors }));
 
   const topRisks = [...evaluatedContracts]
     .filter((c) => c.riskLevel === 'CRITICAL' || c.riskLevel === 'WARNING')
-    .sort((a, b) => b.riskScore - a.riskScore)
+    .sort((a, b) => (b.urgencyScore ?? 0) - (a.urgencyScore ?? 0) || b.riskScore - a.riskScore)
     .slice(0, 3);
 
   const next90Spend = evaluatedContracts
@@ -129,8 +230,11 @@ export function summarizePortfolio(evaluatedContracts) {
     totalSpend,
     atRiskSpend,
     criticalCount,
+    overdueCount,
     totalContracts: evaluatedContracts.length,
     next90Spend,
+    averageUrgencyScore: scoredCount > 0 ? Math.round(urgencyTotal / scoredCount) : 0,
+    overlappingCategories,
     topRisks,
     pieData: [
       { type: 'Critical', value: spendByTier.Critical },
@@ -139,4 +243,5 @@ export function summarizePortfolio(evaluatedContracts) {
     ],
   };
 }
+
 

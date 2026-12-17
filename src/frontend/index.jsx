@@ -50,8 +50,8 @@ const RISK_APPEARANCE = {
 const FILTER_OPTIONS = ['ALL', 'CRITICAL', 'WARNING', 'SAFE', 'RESOLVED'];
 
 const ROVO_PROMPTS = [
-  'Audit all vendor contracts and flag renewal risks',
-  'Draft a cancellation notice for Cloud Scale',
+  'Audit all vendor contracts, rank by Urgency Score, and explain the #1 priority',
+  'Draft a cancellation notice for Cloud Scale with a 3-option negotiation playbook',
   'Draft a rate renegotiation email for Data Dog Monitoring',
 ];
 
@@ -84,8 +84,15 @@ const App = () => {
       const res = await invoke('runFullAudit');
       setData(res);
       const count = res?.auditSummary?.auditedCount ?? 0;
+      const overdueCount = res?.summary?.overdueCount ?? 0;
+      const timeLabel = new Date().toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
       setBanner(
-        `Portfolio scan complete: ${count} vendor contract(s) audited from Confluence and synced with Jira.`
+        `Portfolio scan complete at ${timeLabel}: ${count} vendor contract(s) audited from Confluence and synced with Jira${
+          overdueCount > 0 ? ` (${overdueCount} overdue)` : ''
+        }.`
       );
     } catch (err) {
       setError(err.message || 'Full portfolio audit failed.');
@@ -128,16 +135,20 @@ const App = () => {
     totalSpend: 0,
     atRiskSpend: 0,
     criticalCount: 0,
+    overdueCount: 0,
     totalContracts: 0,
     next90Spend: 0,
     resolvedCount: 0,
+    averageUrgencyScore: 0,
     pieData: [],
   };
 
   const activePieData = (summary.pieData || []).filter((d) => d.value > 0);
 
   const allContracts = [...(data?.contracts || [])].sort(
-    (a, b) => (b.riskScore || 0) - (a.riskScore || 0)
+    (a, b) =>
+      (b.urgencyScore || 0) - (a.urgencyScore || 0) ||
+      (b.riskScore || 0) - (a.riskScore || 0)
   );
 
   const filteredContracts =
@@ -150,6 +161,7 @@ const App = () => {
       { key: 'vendor', content: 'Vendor', isSortable: true },
       { key: 'cost', content: 'Annual Cost', isSortable: true },
       { key: 'cutoff', content: 'Cancel Cutoff', isSortable: true },
+      { key: 'urgency', content: 'Urgency', isSortable: true },
       { key: 'days', content: 'Days Left', isSortable: true },
       { key: 'risk', content: 'Status / Risk Tier', isSortable: true },
       { key: 'ticket', content: 'Jira Alert' },
@@ -158,6 +170,16 @@ const App = () => {
 
   const rows = filteredContracts.map((c, idx) => {
     const tier = c.effectiveRiskLevel || c.riskLevel;
+    const score = typeof c.urgencyScore === 'number' ? c.urgencyScore : null;
+    const scoreAppearance =
+      score === null
+        ? 'default'
+        : score >= 75
+        ? 'removed'
+        : score >= 45
+        ? 'moved'
+        : 'success';
+
     return {
       key: `${c.vendorName}-${idx}`,
       cells: [
@@ -172,9 +194,22 @@ const App = () => {
         { key: 'cost', content: money(c.annualCost) },
         { key: 'cutoff', content: c.cutoffDate || 'UNKNOWN' },
         {
+          key: 'urgency',
+          content:
+            score !== null ? (
+              <Lozenge appearance={c.resolved ? 'inprogress' : scoreAppearance}>
+                {c.resolved ? 'DONE' : `${score}/100`}
+              </Lozenge>
+            ) : (
+              <Text>{'\u2014'}</Text>
+            ),
+        },
+        {
           key: 'days',
           content: c.resolved
             ? 'Actioned'
+            : c.urgencyBadge
+            ? c.urgencyBadge
             : c.daysRemaining === null || c.daysRemaining === undefined
             ? '\u2014'
             : c.isOverdue
@@ -261,7 +296,11 @@ const App = () => {
                 OPEN CRITICAL ALERTS
               </Text>
               <Heading as="h2">{summary.criticalCount}</Heading>
-              <Text size="small">Cutoff within 14 days or overdue</Text>
+              <Text size="small">
+                {summary.averageUrgencyScore > 0
+                  ? `Avg urgency: ${summary.averageUrgencyScore}/100`
+                  : 'Cutoff within 14 days or overdue'}
+              </Text>
             </Stack>
           </Box>
         </Inline>
@@ -293,14 +332,17 @@ const App = () => {
                       showMarkLabels
                     />
                     <Inline space="space.200" alignBlock="center">
-                      {activePieData.map((item) => (
-                        <Inline key={item.type} space="space.075" alignBlock="center">
-                          <Lozenge appearance={RISK_APPEARANCE[item.type] || 'default'}>
-                            {item.type}
-                          </Lozenge>
-                          <Text weight="semibold">{money(item.value)}</Text>
-                        </Inline>
-                      ))}
+                      {activePieData.map((item) => {
+                        const key = String(item.type || '').toUpperCase();
+                        return (
+                          <Inline key={item.type} space="space.075" alignBlock="center">
+                            <Lozenge appearance={RISK_APPEARANCE[key] || 'default'}>
+                              {item.type}
+                            </Lozenge>
+                            <Text weight="semibold">{money(item.value)}</Text>
+                          </Inline>
+                        );
+                      })}
                     </Inline>
                   </Stack>
                 ) : (
@@ -353,3 +395,4 @@ ForgeReconciler.render(
     <App />
   </React.StrictMode>
 );
+

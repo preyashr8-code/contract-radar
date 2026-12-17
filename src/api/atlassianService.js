@@ -155,7 +155,9 @@ export async function createAlertTicket(evaluated) {
     };
   }
 
-  const summary = `[${evaluated.riskLevel}] ${evaluated.vendorName} Auto-Renewal Cutoff: ${evaluated.cutoffDate} (${money(evaluated.annualCost)}/yr)`;
+  const scoreTag =
+    typeof evaluated.urgencyScore === 'number' ? ` [Score ${evaluated.urgencyScore}/100]` : '';
+  const summary = `[${evaluated.riskLevel}]${scoreTag} ${evaluated.vendorName} Auto-Renewal Cutoff: ${evaluated.cutoffDate} (${money(evaluated.annualCost)}/yr)`;
 
   const detailLines = [
     `Vendor: ${evaluated.vendorName}`,
@@ -163,8 +165,12 @@ export async function createAlertTicket(evaluated) {
     `Contract Renewal Date: ${evaluated.renewalDate}`,
     `Required Notice Period: ${evaluated.noticeDays} days`,
     `Cancellation Cutoff Date: ${evaluated.cutoffDate} (${evaluated.daysRemaining} days remaining)`,
-    `Risk Level: ${evaluated.riskLevel}`,
+    `Risk Level: ${evaluated.riskLevel}${evaluated.urgencyBadge ? ` — ${evaluated.urgencyBadge}` : ''}`,
   ];
+
+  if (typeof evaluated.urgencyScore === 'number') {
+    detailLines.push(`Urgency Score: ${evaluated.urgencyScore}/100`);
+  }
 
   const descriptionContent = [
     {
@@ -182,6 +188,26 @@ export async function createAlertTicket(evaluated) {
       content: [{ type: 'text', text: line }],
     })),
   ];
+
+  // Add plain-English justification bullets from riskEngine.js
+  if (Array.isArray(evaluated.riskReasons) && evaluated.riskReasons.length > 0) {
+    descriptionContent.push({
+      type: 'paragraph',
+      content: [{ type: 'text', text: 'Why Flagged:', marks: [{ type: 'strong' }] }],
+    });
+    descriptionContent.push({
+      type: 'bulletList',
+      content: evaluated.riskReasons.map((reason) => ({
+        type: 'listItem',
+        content: [
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: reason }],
+          },
+        ],
+      })),
+    });
+  }
 
   if (evaluated.confluenceUrl) {
     descriptionContent.push({
@@ -276,3 +302,33 @@ export async function postJiraComment(issueKey, title, noticeBody) {
 
   return { commented: res.ok };
 }
+
+/**
+ * Posts a closed-loop warning comment back onto the source Confluence contract page.
+ * Safely returns { commented: false } if write:comment:confluence scope is not configured.
+ */
+export async function postConfluenceRiskComment(pageId, evaluated, issueKey) {
+  if (!pageId || !issueKey) return { commented: false };
+
+  const scoreText =
+    typeof evaluated.urgencyScore === 'number' ? ` (Urgency Score: ${evaluated.urgencyScore}/100)` : '';
+  const bodyHtml = `<p><strong>ContractGuard Alert:</strong> Flagged as <strong>${evaluated.riskLevel}</strong>${scoreText}. Auto-renewal cutoff is <strong>${evaluated.cutoffDate}</strong> with <strong>${money(evaluated.annualCost)}/yr</strong> at risk. Tracked in Jira ticket <strong>${issueKey}</strong>.</p>`;
+
+  try {
+    const res = await api.asApp().requestConfluence(route`/wiki/api/v2/footer-comments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pageId: String(pageId),
+        body: {
+          representation: 'storage',
+          value: bodyHtml,
+        },
+      }),
+    });
+    return { commented: res.ok };
+  } catch (_) {
+    return { commented: false };
+  }
+}
+

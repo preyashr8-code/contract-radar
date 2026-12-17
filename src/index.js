@@ -5,6 +5,7 @@ import {
   createAlertTicket,
   fetchExistingAlerts,
   fetchResolvedAlertKeys,
+  postConfluenceRiskComment,
   postJiraComment,
 } from './api/atlassianService';
 import { parseContractPage } from './math/contractParser';
@@ -47,7 +48,15 @@ export async function fetchContracts() {
 
 export async function auditContract(payload) {
   try {
-    const { vendorName, annualCost, renewalDate, noticePeriodDays, confluencePageUrl } = payload;
+    const {
+      vendorName,
+      annualCost,
+      renewalDate,
+      noticePeriodDays,
+      confluencePageUrl,
+      pageId,
+      category,
+    } = payload;
 
     const evaluated = evaluateContract({
       vendorName,
@@ -55,9 +64,17 @@ export async function auditContract(payload) {
       renewalDate,
       noticeDays: noticePeriodDays,
       confluenceUrl: confluencePageUrl,
+      category: category || null,
     });
 
     const ticket = await createAlertTicket(evaluated);
+
+    // Closed-loop automation: post a warning comment back to the source Confluence page
+    let confluenceCommentPosted = false;
+    if (ticket.created && ticket.issueKey && pageId) {
+      const confComment = await postConfluenceRiskComment(pageId, evaluated, ticket.issueKey);
+      confluenceCommentPosted = Boolean(confComment?.commented);
+    }
 
     const audits = (await kvs.get('contract_audits')) || {};
     const existingRecord = audits[evaluated.vendorName] || {};
@@ -68,6 +85,8 @@ export async function auditContract(payload) {
       renewalDate,
       noticeDays: Number(noticePeriodDays),
       confluenceUrl: confluencePageUrl,
+      pageId: pageId || existingRecord.pageId || null,
+      category: category || existingRecord.category || null,
       jiraTicketKey: ticket.issueKey || existingRecord.jiraTicketKey || null,
       lastAuditedAt: new Date().toISOString(),
     };
@@ -81,9 +100,13 @@ export async function auditContract(payload) {
       cancellationDeadline: evaluated.cutoffDate,
       daysUntilCutoff: evaluated.daysRemaining,
       riskLevel: evaluated.riskLevel,
+      urgencyScore: evaluated.urgencyScore,
+      urgencyBadge: evaluated.urgencyBadge,
+      riskReasons: evaluated.riskReasons,
       message: evaluated.message,
       jiraTicketKey: audits[evaluated.vendorName].jiraTicketKey,
       ticketCreated: !!ticket.created,
+      confluenceCommentPosted,
       note: ticket.reason || null,
     };
   } catch (error) {
@@ -108,6 +131,8 @@ async function runFullPortfolioAudit() {
       renewalDate: parsed.renewalDate,
       noticePeriodDays: parsed.noticeDays,
       confluencePageUrl: parsed.confluenceUrl,
+      pageId: page.pageId,
+      category: parsed.category || null,
     });
     results.push(res);
   }
