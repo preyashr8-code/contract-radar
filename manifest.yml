@@ -79,8 +79,8 @@
       function: draftVendorNotice
       actionVerb: CREATE
       description: Generates a formal vendor non-renewal/cancellation or rate
-        renegotiation notice from stored contract terms and logs it as a comment
-        on the linked Jira alert ticket.
+        renegotiation notice from stored contract terms, logs it as a comment
+        on the linked Jira alert ticket, and dispatches external Slack/email alerts.
       inputs:
         vendorName:
           title: Vendor Name
@@ -92,6 +92,11 @@
           type: string
           required: false
           description: Either 'cancellation' (default) or 'renegotiation'
+        recipientEmail:
+          title: Recipient Email
+          type: string
+          required: false
+          description: Optional vendor email address for SendGrid dispatch
 
     - key: simulate-renewal-savings
       name: Simulate Renewal Savings and Budget Impact
@@ -182,6 +187,11 @@ permissions:
     - read:page:confluence
     - search:confluence
     - storage:app
+  external:
+    fetch:
+      backend:
+        - "https://hooks.slack.com"
+        - "https://api.sendgrid.com"
 
 app:
   runtime:
@@ -189,10 +199,3 @@ app:
     memoryMB: 256
     architecture: arm64
   id: ari:cloud:ecosystem::app/f82c9c4d-fa8f-4ed8-8bd6-926af385d1e1
-
-
-
-
-
-
-

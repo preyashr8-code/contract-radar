@@ -41,7 +41,7 @@ function isIssueDone(issue) {
 }
 
 export async function fetchExistingAlerts() {
-  const jql = `project = "${JIRA_PROJECT_KEY}" AND statusCategory != Done AND (labels = "risk-critical" OR labels = "risk-warning") ORDER BY created DESC`;
+  const jql = `project = "${JIRA_PROJECT_KEY}" AND statusCategory != Done AND (labels = "risk-critical" OR labels = "risk-warning" OR labels = "security-breach") ORDER BY created DESC`;
   const res = await api.asApp().requestJira(route`/rest/api/3/search/jql`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -189,7 +189,6 @@ export async function createAlertTicket(evaluated) {
     })),
   ];
 
-  // Add plain-English justification bullets from riskEngine.js
   if (Array.isArray(evaluated.riskReasons) && evaluated.riskReasons.length > 0) {
     descriptionContent.push({
       type: 'paragraph',
@@ -264,6 +263,101 @@ export async function createAlertTicket(evaluated) {
   };
 }
 
+export async function createTamperIncidentTicket({
+  vendorName,
+  lockedCost,
+  observedCost,
+  auditSeal,
+  cutoffDate,
+  confluenceUrl,
+  parentIssueKey,
+}) {
+  const summary = `[TAMPERED / BREACH] ${vendorName} Unauthorized Price Edit (${money(lockedCost)} → ${money(observedCost)}/yr)`;
+
+  const descriptionContent = [
+    {
+      type: 'panel',
+      attrs: { panelType: 'error' },
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: 'Live intrusion detection flagged an unauthorized Confluence contract edit and auto-quarantined the record.',
+              marks: [{ type: 'strong' }],
+            },
+          ],
+        },
+      ],
+    },
+    ...[
+      `Vendor: ${vendorName}`,
+      `Locked Baseline Rate: ${money(lockedCost)}/yr`,
+      `Observed Post-Edit Rate: ${money(observedCost)}/yr`,
+      `Audit Seal: ${auditSeal || 'N/A'}`,
+      `Linked Renewal Ticket: ${parentIssueKey || 'None'}`,
+      `Renewal / Cutoff Reference: ${cutoffDate || 'UNKNOWN'}`,
+    ].map((line) => ({
+      type: 'paragraph',
+      content: [{ type: 'text', text: line }],
+    })),
+  ];
+
+  if (confluenceUrl) {
+    descriptionContent.push({
+      type: 'paragraph',
+      content: [
+        { type: 'text', text: 'Tampered Page: ' },
+        {
+          type: 'text',
+          text: 'Open in Confluence',
+          marks: [{ type: 'link', attrs: { href: confluenceUrl } }],
+        },
+      ],
+    });
+  }
+
+  const baseFields = {
+    project: { key: JIRA_PROJECT_KEY },
+    summary,
+    issuetype: { name: 'Task' },
+    labels: [slug(vendorName), 'security-breach', 'tamper-detected', 'risk-critical'],
+    description: {
+      type: 'doc',
+      version: 1,
+      content: descriptionContent,
+    },
+  };
+
+  const send = (f) =>
+    api.asApp().requestJira(route`/rest/api/3/issue`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: f }),
+    });
+
+  const priorityFields = { priority: { name: 'Highest' } };
+  let res = await send({ ...baseFields, ...priorityFields });
+  if (!res.ok) {
+    res = await send({ ...baseFields, priority: { name: 'High' } });
+  }
+  if (!res.ok) {
+    res = await send(baseFields);
+  }
+
+  if (!res.ok) {
+    throw new Error(`Jira tamper incident creation failed (${res.status}): ${await res.text()}`);
+  }
+
+  const created = await res.json();
+  return {
+    created: true,
+    issueKey: created.key,
+    summary,
+  };
+}
+
 export async function postJiraComment(issueKey, title, noticeBody) {
   if (!issueKey) return { commented: false };
 
@@ -300,19 +394,15 @@ export async function postJiraComment(issueKey, title, noticeBody) {
     }),
   });
 
+  if (!res.ok) {
+    console.error(`Jira comment failed on ${issueKey} (${res.status}):`, await res.text().catch(() => ''));
+  }
+
   return { commented: res.ok };
 }
 
-/**
- * Posts a closed-loop warning comment back onto the source Confluence contract page.
- * Safely returns { commented: false } if write:comment:confluence scope is not configured.
- */
-export async function postConfluenceRiskComment(pageId, evaluated, issueKey) {
-  if (!pageId || !issueKey) return { commented: false };
-
-  const scoreText =
-    typeof evaluated.urgencyScore === 'number' ? ` (Urgency Score: ${evaluated.urgencyScore}/100)` : '';
-  const bodyHtml = `<p><strong>ContractGuard Alert:</strong> Flagged as <strong>${evaluated.riskLevel}</strong>${scoreText}. Auto-renewal cutoff is <strong>${evaluated.cutoffDate}</strong> with <strong>${money(evaluated.annualCost)}/yr</strong> at risk. Tracked in Jira ticket <strong>${issueKey}</strong>.</p>`;
+export async function postConfluenceFooterComment(pageId, bodyHtml) {
+  if (!pageId || !bodyHtml) return { commented: false };
 
   try {
     const res = await api.asApp().requestConfluence(route`/wiki/api/v2/footer-comments`, {
@@ -326,9 +416,23 @@ export async function postConfluenceRiskComment(pageId, evaluated, issueKey) {
         },
       }),
     });
+    if (!res.ok) {
+      console.error(`Confluence footer comment failed on ${pageId} (${res.status}):`, await res.text().catch(() => ''));
+    }
     return { commented: res.ok };
-  } catch (_) {
+  } catch (err) {
+    console.error('postConfluenceFooterComment error:', err);
     return { commented: false };
   }
+}
+
+export async function postConfluenceRiskComment(pageId, evaluated, issueKey) {
+  if (!pageId || !issueKey) return { commented: false };
+
+  const scoreText =
+    typeof evaluated.urgencyScore === 'number' ? ` (Urgency Score: ${evaluated.urgencyScore}/100)` : '';
+  const bodyHtml = `<p><strong>ContractGuard Alert:</strong> Flagged as <strong>${evaluated.riskLevel}</strong>${scoreText}. Auto-renewal cutoff is <strong>${evaluated.cutoffDate}</strong> with <strong>${money(evaluated.annualCost)}/yr</strong> at risk. Tracked in Jira ticket <strong>${issueKey}</strong>.</p>`;
+
+  return postConfluenceFooterComment(pageId, bodyHtml);
 }
 

@@ -99,10 +99,20 @@ const chartContainerStyle = xcss({
   padding: 'space.200',
 });
 
+const chainContainerStyle = xcss({
+  backgroundColor: 'color.background.neutral.subtle',
+  borderColor: 'color.border',
+  borderWidth: 'border.width',
+  borderStyle: 'solid',
+  borderRadius: 'border.radius.200',
+  padding: 'space.150',
+});
+
 const money = (n) => `$${Number(n || 0).toLocaleString('en-US')}`;
 
 const RISK_APPEARANCE = {
   CRITICAL: 'removed',
+  TAMPERED: 'removed',
   WARNING: 'moved',
   SAFE: 'success',
   RESOLVED: 'inprogress',
@@ -179,6 +189,66 @@ Best regards,
 Procurement & Vendor Operations`;
 }
 
+function buildComplianceDossier(contract) {
+  if (!contract) return '';
+  const generatedAt = new Date().toISOString();
+  const lockedRate = money(contract.lockedAnnualCost ?? contract.annualCost);
+  const autoHealedCount = Number(contract.autoHealedCount || 0);
+  const history = Array.isArray(contract.tamperHistory) ? contract.tamperHistory : [];
+  const verifyCmd =
+    contract.mcpVerifyCommand ||
+    (contract.shortAuditSeal ? `mcp verify --seal ${contract.shortAuditSeal}` : 'N/A');
+
+  const historyBlock =
+    history.length > 0
+      ? history
+          .slice(0, 5)
+          .map(
+            (h, i) =>
+              `  ${i + 1}. [${h.detectedAt || 'N/A'}] ${money(h.lockedCost)}/yr -> ${money(
+                h.observedCost
+              )}/yr | Incident: ${h.incidentKey || 'N/A'} | ${
+                h.autoRolledBack
+                  ? `SELF-HEALED (restored v${h.restoredFromVersion || '?'})`
+                  : 'QUARANTINED'
+              }`
+          )
+          .join('\n')
+      : '  No unauthorized modifications recorded.';
+
+  return `====================================================================
+        CONTRACTGUARD — SIGNED AUDIT COMPLIANCE DOSSIER
+====================================================================
+Document Status      : ${contract.tamperStatus || 'VERIFIED'}
+Generated (UTC)      : ${generatedAt}
+
+1. CONTRACT METADATA
+   Vendor Name       : ${contract.vendorName || 'N/A'}
+   Approved Rate     : ${lockedRate}/yr
+   Jira Reference    : ${contract.jiraTicketKey || 'N/A'}
+   Confluence Page   : ${contract.pageId || 'N/A'} (Sealed v${contract.sealedVersion || 'N/A'})
+   Cancellation Cut  : ${contract.cutoffDate || 'N/A'}
+
+2. CRYPTOGRAPHIC SEAL & APPROVAL
+   SHA-256 Digest    : ${contract.lastAuditSeal || 'N/A'}
+   Short Seal ID     : ${contract.shortAuditSeal || 'N/A'}
+   Sealed At (UTC)   : ${contract.sealedAt || 'N/A'}
+   Approver ID       : ${contract.lastApprovedBy || 'Human-in-the-Loop Gate'}
+
+3. 6-HOP CHAIN OF CUSTODY
+   Forge KVS -> Jira (${contract.jiraTicketKey || 'Linked'}) -> Confluence MSA -> Rovo HITL -> Slack Alert -> MCP Endpoint
+
+4. TAMPER-RESISTANCE HISTORY
+   Auto-Healed Count : ${autoHealedCount} Auto-Healed Breach(es)
+   Incident Log      :
+${historyBlock}
+
+5. INDEPENDENT AUDITOR VERIFICATION
+   Run CLI / MCP     : ${verifyCmd}
+====================================================================
+Issued autonomously by ContractGuard Auditor (Atlassian Forge)`;
+}
+
 const App = () => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -196,6 +266,7 @@ const App = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [draftContract, setDraftContract] = useState(null);
   const [inspectContract, setInspectContract] = useState(null);
+  const [showDossier, setShowDossier] = useState(false);
 
   const loadDashboard = async () => {
     setLoading(true);
@@ -430,7 +501,10 @@ const App = () => {
                 <Button
                   appearance="subtle"
                   spacing="none"
-                  onClick={() => setInspectContract(c)}
+                  onClick={() => {
+                    setShowDossier(false);
+                    setInspectContract(c);
+                  }}
                 >
                   <Lozenge appearance="success" maxWidth="none">
                     {`🔒 ${c.shortAuditSeal.replace('sha256:', '')} ✓`}
@@ -691,7 +765,10 @@ const App = () => {
                 appearance="subtle"
                 onClick={() => {
                   const sealed = allContracts.find((c) => c.shortAuditSeal);
-                  if (sealed) setInspectContract(sealed);
+                  if (sealed) {
+                    setShowDossier(false);
+                    setInspectContract(sealed);
+                  }
                 }}
               >
                 Inspect Audit Seal
@@ -834,10 +911,16 @@ const App = () => {
           )}
         </ModalTransition>
 
-        {/* Cryptographic Deal Certificate Modal */}
+        {/* Cryptographic Deal Certificate + 6-Hop Chain of Custody + Signed Dossier Modal */}
         <ModalTransition>
           {inspectContract && (
-            <Modal onClose={() => setInspectContract(null)} width="large">
+            <Modal
+              onClose={() => {
+                setShowDossier(false);
+                setInspectContract(null);
+              }}
+              width="large"
+            >
               <ModalHeader>
                 <ModalTitle>
                   🛡️ Cryptographic Deal Certificate — {inspectContract.vendorName}
@@ -845,12 +928,56 @@ const App = () => {
               </ModalHeader>
               <ModalBody>
                 <Stack space="space.150">
-                  <Inline space="space.100" alignBlock="center">
-                    <Lozenge appearance="success">VERIFIED SHA-256 SEAL</Lozenge>
+                  <Inline spread="space-between" alignBlock="center">
+                    <Inline space="space.100" alignBlock="center">
+                      <Lozenge appearance="success">VERIFIED SHA-256 SEAL</Lozenge>
+                      <Lozenge
+                        appearance={
+                          Number(inspectContract.autoHealedCount || 0) > 0
+                            ? 'moved'
+                            : 'success'
+                        }
+                      >
+                        {Number(inspectContract.autoHealedCount || 0) > 0
+                          ? `${inspectContract.autoHealedCount} Auto-Healed Breach(es)`
+                          : '0 Unauthorized Modifications'}
+                      </Lozenge>
+                    </Inline>
                     <Text size="small" color="color.text.subtle">
-                      Tamper-evident record synced across Atlassian & MCP
+                      {inspectContract.sealedAt
+                        ? `Sealed: ${inspectContract.sealedAt}`
+                        : 'Tamper-evident record'}
                     </Text>
                   </Inline>
+
+                  {/* 6-Hop Chain of Custody Pipeline */}
+                  <Box xcss={chainContainerStyle}>
+                    <Stack space="space.075">
+                      <Text weight="semibold" size="small">
+                        6-Hop Chain of Custody (SHA-256 Lifecycle)
+                      </Text>
+                      <Inline space="space.050" alignBlock="center" shouldWrap>
+                        <Lozenge appearance="inprogress">1. Forge KVS</Lozenge>
+                        <Text weight="bold">→</Text>
+                        <Lozenge appearance="inprogress">
+                          {`2. Jira (${inspectContract.jiraTicketKey || 'CLSD'})`}
+                        </Lozenge>
+                        <Text weight="bold">→</Text>
+                        <Lozenge appearance="success">
+                          {`3. Confluence (${inspectContract.pageId || 'MSA'})`}
+                        </Lozenge>
+                        <Text weight="bold">→</Text>
+                        <Lozenge appearance="moved">4. Rovo HITL</Lozenge>
+                        <Text weight="bold">→</Text>
+                        <Lozenge appearance="removed">5. Slack Alert</Lozenge>
+                        <Text weight="bold">→</Text>
+                        <Lozenge appearance="success">6. MCP Endpoint</Lozenge>
+                      </Inline>
+                      <Text size="small" color="color.text.subtle">
+                        Every hop carries the identical cryptographic seal with automated rollback on unauthorized edits.
+                      </Text>
+                    </Stack>
+                  </Box>
 
                   <Stack space="space.050">
                     <Text weight="semibold">Full SHA-256 Digest</Text>
@@ -858,29 +985,61 @@ const App = () => {
                   </Stack>
 
                   <Stack space="space.050">
-                    <Text weight="semibold">Verified Cross-Product Sync</Text>
-                    <Inline space="space.100">
-                      <Lozenge appearance="success">
-                        {`✅ Jira (${inspectContract.jiraTicketKey || 'Linked'})`}
-                      </Lozenge>
-                      <Lozenge appearance="success">✅ Confluence MSA</Lozenge>
-                      <Lozenge appearance="success">✅ Forge KVS</Lozenge>
-                      <Lozenge appearance="success">✅ MCP Endpoint</Lozenge>
-                    </Inline>
+                    <Text weight="semibold">Independent Auditor Verification (CLI / MCP)</Text>
+                    <Code>
+                      {inspectContract.mcpVerifyCommand ||
+                        `mcp verify --seal ${inspectContract.shortAuditSeal || 'N/A'}`}
+                    </Code>
                   </Stack>
 
-                  <SectionMessage title="Rate & Savings Summary" appearance="confirmation">
-                    <Text>
-                      Locked Annual Rate: <Text weight="bold">{money(inspectContract.annualCost)}/yr</Text>
-                      {inspectContract.vendorName?.toLowerCase().includes('data dog')
-                        ? ' (down from $32,000/yr — 18% off, saving $5,760/yr)'
-                        : ''}
-                    </Text>
+                  <SectionMessage title="Rate & Approval Summary" appearance="confirmation">
+                    <Stack space="space.050">
+                      <Text>
+                        Locked Annual Rate:{' '}
+                        <Text weight="bold">
+                          {money(inspectContract.lockedAnnualCost ?? inspectContract.annualCost)}/yr
+                        </Text>
+                        {inspectContract.vendorName?.toLowerCase().includes('data dog')
+                          ? ' (down from $32,000/yr — 18% off, saving $5,760/yr)'
+                          : ''}
+                      </Text>
+                      <Text size="small">
+                        Approver ID: {inspectContract.lastApprovedBy || 'Human-in-the-Loop Gate'} •
+                        Sealed Version: v{inspectContract.sealedVersion || 'N/A'}
+                      </Text>
+                    </Stack>
                   </SectionMessage>
+
+                  {showDossier && (
+                    <Stack space="space.075">
+                      <Text size="small" color="color.text.subtle">
+                        Signed Compliance Dossier — click inside, press Ctrl + A then Ctrl + C to copy or save as PDF:
+                      </Text>
+                      <TextArea
+                        isReadOnly
+                        minimumRows={14}
+                        value={buildComplianceDossier(inspectContract)}
+                      />
+                    </Stack>
+                  )}
                 </Stack>
               </ModalBody>
               <ModalFooter>
-                <Button appearance="primary" onClick={() => setInspectContract(null)}>
+                <Button
+                  appearance="default"
+                  onClick={() => setShowDossier((prev) => !prev)}
+                >
+                  {showDossier
+                    ? 'Hide Signed Dossier'
+                    : 'View Signed Audit Dossier'}
+                </Button>
+                <Button
+                  appearance="primary"
+                  onClick={() => {
+                    setShowDossier(false);
+                    setInspectContract(null);
+                  }}
+                >
                   Done
                 </Button>
               </ModalFooter>
