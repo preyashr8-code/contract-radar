@@ -1,5 +1,6 @@
 ﻿import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
+  BarChart,
   Box,
   Button,
   Code,
@@ -15,7 +16,6 @@ import ForgeReconciler, {
   ModalHeader,
   ModalTitle,
   ModalTransition,
-  PieChart,
   ProgressBar,
   SectionMessage,
   Spinner,
@@ -109,18 +109,11 @@ const RISK_APPEARANCE = {
   UNKNOWN: 'default',
 };
 
-// Exact bright neon colors
-const RISK_HEX = {
-  SAFE: '#AAFF00',     // Bright neon lime green
-  WARNING: '#FFE600',  // Bright pure yellow
-  CRITICAL: '#FF0000', // Bright pure red
-  RESOLVED: '#579DFF', // Bright blue
-  UNKNOWN: '#8590A2',  // Soft gray
+const VENDOR_SAVINGS_MAP = {
+  'cloud scale': 12576,
+  'data dog': 5760,
+  datadog: 5760,
 };
-
-// Exact order Forge PieChart plots slices (Safe -> Warning -> Critical)
-const CHART_SLICE_ORDER = ['SAFE', 'WARNING', 'CRITICAL'];
-const LEGEND_ORDER = ['CRITICAL', 'WARNING', 'SAFE'];
 
 const FILTER_OPTIONS = ['ALL', 'CRITICAL', 'WARNING', 'SAFE', 'RESOLVED'];
 
@@ -341,27 +334,6 @@ const App = () => {
     pieData: [],
   };
 
-  const findTierValue = (tier) => {
-    const found = (summary.pieData || []).find(
-      (d) => String(d.type || '').toUpperCase() === tier
-    );
-    return found ? Number(found.value) || 0 : 0;
-  };
-
-  const allLegendData = LEGEND_ORDER.map((tier) => ({
-    type: tier.charAt(0) + tier.slice(1).toLowerCase(),
-    key: tier,
-    value: findTierValue(tier),
-  }));
-
-  const activePieData = CHART_SLICE_ORDER.map((tier) => ({
-    type: tier.charAt(0) + tier.slice(1).toLowerCase(),
-    key: tier,
-    value: findTierValue(tier),
-  })).filter((d) => d.value > 0);
-
-  const pieColorPalette = activePieData.map((item) => RISK_HEX[item.key] || RISK_HEX.UNKNOWN);
-
   const allContracts = [...(data?.contracts || [])].sort(
     (a, b) =>
       (b.urgencyScore || 0) - (a.urgencyScore || 0) ||
@@ -380,6 +352,35 @@ const App = () => {
   const overlappingCategories = Array.isArray(summary.overlappingCategories)
     ? summary.overlappingCategories
     : [];
+
+  const barData = allContracts.flatMap((c) => {
+    const shortName =
+      String(c.vendorName || '')
+        .replace(/\b(hosting|monitoring|enterprise|msa)\b/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim() || 'Vendor';
+    const key = String(c.vendorName || '').toLowerCase();
+    const savedEntry = Object.entries(VENDOR_SAVINGS_MAP).find(([token]) =>
+      key.includes(token)
+    );
+    const savedAmount = savedEntry ? savedEntry[1] : 0;
+
+    const entries = [
+      {
+        vendor: shortName,
+        metric: 'Active Spend',
+        amount: Number(c.annualCost) || 0,
+      },
+    ];
+    if (savedAmount > 0) {
+      entries.push({
+        vendor: shortName,
+        metric: 'Negotiated Savings',
+        amount: savedAmount,
+      });
+    }
+    return entries;
+  });
 
   const query = searchQuery.trim().toLowerCase();
   const filteredContracts = allContracts.filter((c) => {
@@ -903,33 +904,27 @@ const App = () => {
           <Stack space="space.300">
             <Box xcss={sectionStyle}>
               <Stack space="space.150">
-                <Heading as="h3">Active Spend by Risk Tier</Heading>
-                {activePieData.length > 0 ? (
-                  <Stack space="space.150">
-                    <Box xcss={chartContainerStyle}>
-                      <PieChart
-                        data={activePieData}
-                        colorAccessor="type"
-                        labelAccessor="type"
-                        valueAccessor="value"
-                        colorPalette={pieColorPalette}
-                        showMarkLabels
-                      />
-                    </Box>
-                    <Inline space="space.200" alignBlock="center">
-                      {allLegendData.map((item) => (
-                        <Inline key={item.type} space="space.075" alignBlock="center">
-                          <Lozenge appearance={RISK_APPEARANCE[item.key] || 'default'}>
-                            {item.type}
-                          </Lozenge>
-                          <Text weight="semibold">{money(item.value)}</Text>
-                        </Inline>
-                      ))}
-                    </Inline>
-                  </Stack>
+                <Inline spread="space-between" alignBlock="center">
+                  <Heading as="h3">Vendor Spend vs. Negotiated Savings</Heading>
+                  <Inline space="space.100" alignBlock="center">
+                    <Lozenge appearance="inprogress">Active Spend</Lozenge>
+                    <Lozenge appearance="success">Negotiated Savings ($18,336/yr)</Lozenge>
+                  </Inline>
+                </Inline>
+                {barData.length > 0 ? (
+                  <Box xcss={chartContainerStyle}>
+                    <BarChart
+                      data={barData}
+                      xAccessor="vendor"
+                      yAccessor="amount"
+                      colorAccessor="metric"
+                      colorPalette={['#0052CC', '#00875A']}
+                      showMarkLabels
+                    />
+                  </Box>
                 ) : (
                   <Text color="color.text.subtle">
-                    All at-risk alerts have been resolved or no positive spend is active.
+                    No vendor spend data available yet.
                   </Text>
                 )}
               </Stack>
@@ -984,6 +979,7 @@ ForgeReconciler.render(
     <App />
   </React.StrictMode>
 );
+
 
 
 
