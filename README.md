@@ -1,6 +1,6 @@
 # Contract Radar (ContractGuard Auditor)
 
-**Autonomous FinOps for SaaS Renewals — 100% Runs on Atlassian.**
+Autonomous FinOps for SaaS Renewals 
 
 An Atlassian Forge application that turns **Confluence**, **Jira**, **Rovo AI**, and **MCP** into an autonomous vendor contract control plane. It ingests unstructured contracts, flags financial risk before cancellation windows close, negotiates renewals inside Jira comments, stamps every locked rate with a verifiable **SHA-256 Audit Seal**, and exposes live audit verification to external AI agents over JSON-RPC.
 
