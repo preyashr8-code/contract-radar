@@ -9,16 +9,25 @@ import ForgeReconciler, {
   Inline,
   Link,
   Lozenge,
+  Modal,
+  ModalBody,
+  ModalFooter,
+  ModalHeader,
+  ModalTitle,
+  ModalTransition,
   PieChart,
+  ProgressBar,
   SectionMessage,
   Spinner,
   Stack,
   Text,
+  TextArea,
+  Textfield,
   xcss,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 
-const cardStyle = xcss({
+const kpiBase = {
   backgroundColor: 'elevation.surface.raised',
   borderColor: 'color.border',
   borderWidth: 'border.width',
@@ -26,6 +35,39 @@ const cardStyle = xcss({
   borderRadius: 'border.radius.200',
   padding: 'space.200',
   flexGrow: 1,
+};
+
+const kpiTotalStyle = xcss({
+  ...kpiBase,
+  borderTopWidth: 'border.width.selected',
+  borderTopColor: 'color.border.brand',
+});
+
+const kpiRiskStyle = xcss({
+  ...kpiBase,
+  borderTopWidth: 'border.width.selected',
+  borderTopColor: 'color.border.danger',
+});
+
+const kpiWarnStyle = xcss({
+  ...kpiBase,
+  borderTopWidth: 'border.width.selected',
+  borderTopColor: 'color.border.warning',
+});
+
+const kpiAlertStyle = xcss({
+  ...kpiBase,
+  borderTopWidth: 'border.width.selected',
+  borderTopColor: 'color.border.success',
+});
+
+const spotlightStyle = xcss({
+  backgroundColor: 'color.background.danger',
+  borderColor: 'color.border.danger',
+  borderWidth: 'border.width',
+  borderStyle: 'solid',
+  borderRadius: 'border.radius.200',
+  padding: 'space.200',
 });
 
 const sectionStyle = xcss({
@@ -33,8 +75,19 @@ const sectionStyle = xcss({
   borderColor: 'color.border',
   borderWidth: 'border.width',
   borderStyle: 'solid',
+  borderTopWidth: 'border.width.selected',
+  borderTopColor: 'color.border.brand',
   borderRadius: 'border.radius.200',
   padding: 'space.250',
+});
+
+const chartContainerStyle = xcss({
+  backgroundColor: 'color.background.neutral.subtle',
+  borderColor: 'color.border',
+  borderWidth: 'border.width',
+  borderStyle: 'solid',
+  borderRadius: 'border.radius.200',
+  padding: 'space.200',
 });
 
 const money = (n) => `$${Number(n || 0).toLocaleString('en-US')}`;
@@ -47,21 +100,99 @@ const RISK_APPEARANCE = {
   UNKNOWN: 'default',
 };
 
+// Exact bright neon colors
+const RISK_HEX = {
+  SAFE: '#AAFF00',     // Bright neon lime green
+  WARNING: '#FFE600',  // Bright pure yellow
+  CRITICAL: '#FF0000', // Bright pure red
+  RESOLVED: '#579DFF', // Bright blue
+  UNKNOWN: '#8590A2',  // Soft gray
+};
+
+// Exact order Forge PieChart plots slices (Safe -> Warning -> Critical)
+const CHART_SLICE_ORDER = ['SAFE', 'WARNING', 'CRITICAL'];
+const LEGEND_ORDER = ['CRITICAL', 'WARNING', 'SAFE'];
+
 const FILTER_OPTIONS = ['ALL', 'CRITICAL', 'WARNING', 'SAFE', 'RESOLVED'];
 
 const ROVO_PROMPTS = [
-  'Audit all vendor contracts, rank by Urgency Score, and explain the #1 priority',
-  'Draft a cancellation notice for Cloud Scale with a 3-option negotiation playbook',
-  'Draft a rate renegotiation email for Data Dog Monitoring',
+  'Audit all vendor contracts and give me a Renegotiation Leverage Brief for the #1 priority',
+  'Simulate canceling my highest-risk vendor and getting a 15% discount on another contract',
+  'Draft a cancellation notice for my most urgent vendor with a 3-option negotiation playbook',
+  'Draft a rate renegotiation email for a vendor with an upcoming renewal cutoff',
 ];
+
+const SAMPLE_CLAUSE =
+  'Linear Enterprise agreement auto-renews annually for $24,000 unless cancelled 60 days prior to March 15, 2027.';
+
+function buildCancellationEmail(contract) {
+  if (!contract) return '';
+  const vendor = contract.vendorName || 'Vendor';
+  const cost = money(contract.annualCost);
+  const cutoff = contract.cutoffDate || 'the upcoming deadline';
+  const ref = contract.jiraTicketKey ? ` (Internal Ref: ${contract.jiraTicketKey})` : '';
+  const today = new Date().toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+
+  if (contract.isOverdue) {
+    const overdueDays = Math.abs(contract.daysRemaining || 0);
+    return `Subject: URGENT — Request for Non-Renewal Exception / Cancellation for ${vendor}${ref}
+
+Hi ${vendor} Account Team,
+
+I am writing on behalf of our procurement team regarding our active annual agreement (${cost}/yr).
+
+We acknowledge that the standard cancellation notice cutoff of ${cutoff} passed ${overdueDays} day(s) ago. However, we are currently conducting a vendor portfolio review and are requesting a good-faith exception to prevent automatic renewal for the upcoming term.
+
+Please confirm one of the following options by end of business:
+1. Waive the notice window and process formal non-renewal effective at the end of the current term.
+2. Convert our renewal to a flexible month-to-month transition term while we finalize scope.
+3. Provide a revised annual renewal quote with adjusted pricing/tier terms for reconsideration.
+
+Please reply directly to this thread with written confirmation and any required termination documentation.
+
+Date: ${today}
+Best regards,
+Procurement & Vendor Operations`;
+  }
+
+  return `Subject: Formal Notice of Non-Renewal — ${vendor} Agreement${ref}
+
+Hi ${vendor} Account Team,
+
+Please accept this email as formal written notice of non-renewal for our active ${vendor} subscription (${cost}/yr), submitted in advance of the ${cutoff} cancellation notice cutoff.
+
+We do not authorize automatic renewal for the upcoming contract term. Please:
+1. Confirm receipt of this non-renewal notice in writing.
+2. Disable auto-renewal on our account effective at the close of the current term.
+3. Share any applicable data export or offboarding steps prior to termination.
+
+If your team would like to propose updated pricing or flexible renewal terms before the term ends, we are happy to review them separately without delaying this non-renewal notice.
+
+Date: ${today}
+Best regards,
+Procurement & Vendor Operations`;
+}
 
 const App = () => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [auditing, setAuditing] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [extractModalOpen, setExtractModalOpen] = useState(false);
+  const [extracting, setExtracting] = useState(false);
+  const [clauseTitle, setClauseTitle] = useState('');
+  const [clauseText, setClauseText] = useState('');
+  const [extractResult, setExtractResult] = useState(null);
+  const [briefResult, setBriefResult] = useState(null);
   const [banner, setBanner] = useState(null);
   const [error, setError] = useState(null);
   const [riskFilter, setRiskFilter] = useState('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [draftContract, setDraftContract] = useState(null);
 
   const loadDashboard = async () => {
     setLoading(true);
@@ -80,6 +211,7 @@ const App = () => {
     setAuditing(true);
     setError(null);
     setBanner(null);
+    setBriefResult(null);
     try {
       const res = await invoke('runFullAudit');
       setData(res);
@@ -98,6 +230,61 @@ const App = () => {
       setError(err.message || 'Full portfolio audit failed.');
     } finally {
       setAuditing(false);
+    }
+  };
+
+  const handlePublishBrief = async () => {
+    setPublishing(true);
+    setError(null);
+    setBanner(null);
+    setBriefResult(null);
+    try {
+      const res = await invoke('publishExecutiveBrief');
+      if (res?.error) {
+        setError(res.error);
+      } else {
+        setBriefResult(res);
+        setBanner(`Executive Brief published to Confluence: ${res.title}`);
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to publish Executive Brief.');
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const handleExtractAndOnboard = async () => {
+    const trimmed = clauseText.trim();
+    if (!trimmed) {
+      setExtractResult({ error: 'Paste a contract clause first.' });
+      return;
+    }
+
+    setExtracting(true);
+    setError(null);
+    setExtractResult(null);
+    try {
+      const res = await invoke('extractAndOnboardClause', {
+        rawText: trimmed,
+        title: clauseTitle.trim() || undefined,
+      });
+
+      if (res?.error) {
+        setExtractResult({ error: res.error });
+      } else {
+        setExtractResult(res);
+        const updatedDashboard = await invoke('getDashboard');
+        setData(updatedDashboard);
+        setBanner(
+          `Onboarded "${res.extracted?.vendorName}" from raw clause into Confluence (${res.confluencePage?.title}) and synced with Jira.`
+        );
+      }
+    } catch (err) {
+      setExtractResult({
+        error: err.message || 'Failed to extract and onboard contract clause.',
+      });
+    } finally {
+      setExtracting(false);
     }
   };
 
@@ -140,10 +327,30 @@ const App = () => {
     next90Spend: 0,
     resolvedCount: 0,
     averageUrgencyScore: 0,
+    overlappingCategories: [],
     pieData: [],
   };
 
-  const activePieData = (summary.pieData || []).filter((d) => d.value > 0);
+  const findTierValue = (tier) => {
+    const found = (summary.pieData || []).find(
+      (d) => String(d.type || '').toUpperCase() === tier
+    );
+    return found ? Number(found.value) || 0 : 0;
+  };
+
+  const allLegendData = LEGEND_ORDER.map((tier) => ({
+    type: tier.charAt(0) + tier.slice(1).toLowerCase(),
+    key: tier,
+    value: findTierValue(tier),
+  }));
+
+  const activePieData = CHART_SLICE_ORDER.map((tier) => ({
+    type: tier.charAt(0) + tier.slice(1).toLowerCase(),
+    key: tier,
+    value: findTierValue(tier),
+  })).filter((d) => d.value > 0);
+
+  const pieColorPalette = activePieData.map((item) => RISK_HEX[item.key] || RISK_HEX.UNKNOWN);
 
   const allContracts = [...(data?.contracts || [])].sort(
     (a, b) =>
@@ -151,55 +358,88 @@ const App = () => {
       (b.riskScore || 0) - (a.riskScore || 0)
   );
 
-  const filteredContracts =
-    riskFilter === 'ALL'
-      ? allContracts
-      : allContracts.filter((c) => (c.effectiveRiskLevel || c.riskLevel) === riskFilter);
+  // Spotlight the single highest-urgency unresolved contract
+  const topPriority =
+    allContracts.find(
+      (c) => !c.resolved && (c.effectiveRiskLevel || c.riskLevel) === 'CRITICAL'
+    ) ||
+    allContracts.find(
+      (c) => !c.resolved && (c.effectiveRiskLevel || c.riskLevel) === 'WARNING'
+    );
+
+  const overlappingCategories = Array.isArray(summary.overlappingCategories)
+    ? summary.overlappingCategories
+    : [];
+
+  const query = searchQuery.trim().toLowerCase();
+  const filteredContracts = allContracts.filter((c) => {
+    const matchesTier =
+      riskFilter === 'ALL' || (c.effectiveRiskLevel || c.riskLevel) === riskFilter;
+    const matchesSearch =
+      !query ||
+      String(c.vendorName || '').toLowerCase().includes(query) ||
+      String(c.category || '').toLowerCase().includes(query) ||
+      String(c.jiraTicketKey || '').toLowerCase().includes(query);
+    return matchesTier && matchesSearch;
+  });
 
   const head = {
     cells: [
       { key: 'vendor', content: 'Vendor', isSortable: true },
       { key: 'cost', content: 'Annual Cost', isSortable: true },
       { key: 'cutoff', content: 'Cancel Cutoff', isSortable: true },
-      { key: 'urgency', content: 'Urgency', isSortable: true },
+      { key: 'urgency', content: 'Urgency Score', isSortable: true },
       { key: 'days', content: 'Days Left', isSortable: true },
       { key: 'risk', content: 'Status / Risk Tier', isSortable: true },
       { key: 'ticket', content: 'Jira Alert' },
+      { key: 'action', content: 'Action' },
     ],
   };
 
   const rows = filteredContracts.map((c, idx) => {
     const tier = c.effectiveRiskLevel || c.riskLevel;
     const score = typeof c.urgencyScore === 'number' ? c.urgencyScore : null;
-    const scoreAppearance =
-      score === null
-        ? 'default'
-        : score >= 75
-        ? 'removed'
-        : score >= 45
-        ? 'moved'
-        : 'success';
+    const tierAppearance = RISK_APPEARANCE[tier] || 'default';
+    // UI Kit ProgressBar supports 'default' and 'success' (not 'danger')
+    const progressAppearance = c.resolved || tier === 'SAFE' ? 'success' : 'default';
 
     return {
       key: `${c.vendorName}-${idx}`,
       cells: [
         {
           key: 'vendor',
-          content: c.confluenceUrl ? (
-            <Link href={c.confluenceUrl}>{c.vendorName}</Link>
-          ) : (
-            <Text weight="semibold">{c.vendorName}</Text>
+          content: (
+            <Stack space="space.050">
+              {c.confluenceUrl ? (
+                <Link href={c.confluenceUrl}>{c.vendorName}</Link>
+              ) : (
+                <Text weight="semibold">{c.vendorName}</Text>
+              )}
+              {c.shortAuditSeal && (
+                <Lozenge appearance="success" maxWidth="none">
+                  {`🔒 ${c.shortAuditSeal.replace('sha256:', '')} ✓`}
+                </Lozenge>
+              )}
+            </Stack>
           ),
         },
-        { key: 'cost', content: money(c.annualCost) },
+        { key: 'cost', content: <Text weight="semibold">{money(c.annualCost)}</Text> },
         { key: 'cutoff', content: c.cutoffDate || 'UNKNOWN' },
         {
           key: 'urgency',
           content:
             score !== null ? (
-              <Lozenge appearance={c.resolved ? 'inprogress' : scoreAppearance}>
-                {c.resolved ? 'DONE' : `${score}/100`}
-              </Lozenge>
+              <Stack space="space.050">
+                <Inline space="space.075" alignBlock="center">
+                  <Lozenge appearance={c.resolved ? 'inprogress' : tierAppearance}>
+                    {c.resolved ? 'DONE' : `${score}/100`}
+                  </Lozenge>
+                </Inline>
+                <ProgressBar
+                  value={c.resolved ? 1 : Math.max(0.05, score / 100)}
+                  appearance={progressAppearance}
+                />
+              </Stack>
             ) : (
               <Text>{'\u2014'}</Text>
             ),
@@ -218,9 +458,7 @@ const App = () => {
         },
         {
           key: 'risk',
-          content: (
-            <Lozenge appearance={RISK_APPEARANCE[tier] || 'default'}>{tier}</Lozenge>
-          ),
+          content: <Lozenge appearance={tierAppearance}>{tier}</Lozenge>,
         },
         {
           key: 'ticket',
@@ -230,35 +468,102 @@ const App = () => {
             <Text>{'\u2014'}</Text>
           ),
         },
+        {
+          key: 'action',
+          content: (
+            <Button
+              appearance="subtle"
+              onClick={() => setDraftContract(c)}
+            >
+              Draft Email
+            </Button>
+          ),
+        },
       ],
     };
   });
 
+  const busy = auditing || publishing || extracting;
+
   return (
     <Box padding="space.300">
       <Stack space="space.300">
+        {/* Header Bar */}
         <Inline spread="space-between" alignBlock="center">
-          <Text color="color.text.subtle">
-            Autonomous vendor auto-renewal risk monitor powered by ContractGuard Auditor
-          </Text>
+          <Stack space="space.025">
+            <Heading as="h2">Contract Radar</Heading>
+            <Text color="color.text.subtle">
+              Autonomous vendor auto-renewal risk monitor powered by ContractGuard Auditor & Rovo AI
+            </Text>
+          </Stack>
           <Inline space="space.100">
-            <Button appearance="subtle" onClick={loadDashboard} isDisabled={auditing}>
+            <Button
+              appearance="subtle"
+              onClick={loadDashboard}
+              isDisabled={busy}
+            >
               Refresh
             </Button>
-            <Button appearance="primary" onClick={handleRunAuditNow} isLoading={auditing}>
+            <Button
+              appearance="default"
+              onClick={() => {
+                setExtractResult(null);
+                setExtractModalOpen(true);
+              }}
+              isDisabled={busy}
+            >
+              Auto-Extract Clause
+            </Button>
+            <Button
+              appearance="default"
+              onClick={handlePublishBrief}
+              isLoading={publishing}
+              isDisabled={busy || allContracts.length === 0}
+            >
+              Publish Executive Brief
+            </Button>
+            <Button
+              appearance="primary"
+              onClick={handleRunAuditNow}
+              isLoading={auditing}
+              isDisabled={busy}
+            >
               Run Audit Now
             </Button>
           </Inline>
         </Inline>
 
         {banner && (
-          <SectionMessage title="Audit Synced" appearance="confirmation">
-            <Text>{banner}</Text>
+          <SectionMessage
+            title={
+              extractResult?.onboarded
+                ? 'Contract Clause Onboarded'
+                : briefResult
+                ? 'Executive Brief Published'
+                : 'Audit Synced'
+            }
+            appearance="confirmation"
+          >
+            <Inline space="space.150" alignBlock="center">
+              <Text>{banner}</Text>
+              {extractResult?.confluencePage?.url && (
+                <Link href={extractResult.confluencePage.url}>Open Confluence Page</Link>
+              )}
+              {extractResult?.audit?.jiraTicketKey && (
+                <Link href={`/browse/${extractResult.audit.jiraTicketKey}`}>
+                  Open {extractResult.audit.jiraTicketKey}
+                </Link>
+              )}
+              {briefResult?.pageUrl && (
+                <Link href={briefResult.pageUrl}>Open in Confluence</Link>
+              )}
+            </Inline>
           </SectionMessage>
         )}
 
+        {/* Executive KPI Cards with Top Accent Stripes */}
         <Inline space="space.200">
-          <Box xcss={cardStyle}>
+          <Box xcss={kpiTotalStyle}>
             <Stack space="space.050">
               <Text size="small" color="color.text.subtle">
                 TOTAL TRACKED SPEND
@@ -270,7 +575,7 @@ const App = () => {
             </Stack>
           </Box>
 
-          <Box xcss={cardStyle}>
+          <Box xcss={kpiRiskStyle}>
             <Stack space="space.050">
               <Text size="small" color="color.text.subtle">
                 ACTIVE SPEND AT RISK
@@ -280,7 +585,7 @@ const App = () => {
             </Stack>
           </Box>
 
-          <Box xcss={cardStyle}>
+          <Box xcss={kpiWarnStyle}>
             <Stack space="space.050">
               <Text size="small" color="color.text.subtle">
                 DUE IN NEXT 90 DAYS
@@ -290,7 +595,7 @@ const App = () => {
             </Stack>
           </Box>
 
-          <Box xcss={cardStyle}>
+          <Box xcss={kpiAlertStyle}>
             <Stack space="space.050">
               <Text size="small" color="color.text.subtle">
                 OPEN CRITICAL ALERTS
@@ -299,11 +604,192 @@ const App = () => {
               <Text size="small">
                 {summary.averageUrgencyScore > 0
                   ? `Avg urgency: ${summary.averageUrgencyScore}/100`
-                  : 'Cutoff within 14 days or overdue'}
+                  : 'Cutoff within 7 days or overdue'}
               </Text>
             </Stack>
           </Box>
         </Inline>
+
+        {/* Overlapping Category / Duplicate Spend Warning */}
+        {overlappingCategories.length > 0 && (
+          <SectionMessage title="Category Overlap Detected" appearance="warning">
+            <Text>
+              Multiple active contracts share a category ({overlappingCategories.join(', ')}). Consider consolidating vendors to capture additional savings.
+            </Text>
+          </SectionMessage>
+        )}
+
+        {/* #1 Priority Spotlight Banner with 1-Click Draft Cancellation Email */}
+        {topPriority && (
+          <Box xcss={spotlightStyle}>
+            <Inline spread="space-between" alignBlock="center">
+              <Stack space="space.050">
+                <Inline space="space.100" alignBlock="center">
+                  <Lozenge appearance="removed">#1 PRIORITY ACTION</Lozenge>
+                  <Text weight="bold">{topPriority.vendorName}</Text>
+                  <Text size="small">
+                    Urgency: {topPriority.urgencyScore}/100 • {money(topPriority.annualCost)}/yr
+                  </Text>
+                </Inline>
+                <Text size="small">
+                  {Array.isArray(topPriority.riskReasons) && topPriority.riskReasons.length > 0
+                    ? topPriority.riskReasons.join(' ')
+                    : topPriority.message}
+                </Text>
+              </Stack>
+              <Inline space="space.100" alignBlock="center">
+                <Button
+                  appearance="danger"
+                  onClick={() => setDraftContract(topPriority)}
+                >
+                  Draft Cancellation Email
+                </Button>
+                {topPriority.confluenceUrl && (
+                  <Link href={topPriority.confluenceUrl}>View Contract</Link>
+                )}
+                {topPriority.jiraTicketKey && (
+                  <Link href={`/browse/${topPriority.jiraTicketKey}`}>
+                    Open {topPriority.jiraTicketKey}
+                  </Link>
+                )}
+              </Inline>
+            </Inline>
+          </Box>
+        )}
+
+        {/* Paste Raw Contract Clause -> Auto-Extract Modal */}
+        <ModalTransition>
+          {extractModalOpen && (
+            <Modal
+              onClose={() => {
+                if (!extracting) setExtractModalOpen(false);
+              }}
+              width="large"
+            >
+              <ModalHeader>
+                <ModalTitle>Paste Raw Contract Clause ➡️ Auto-Extract</ModalTitle>
+              </ModalHeader>
+              <ModalBody>
+                <Stack space="space.150">
+                  <Text size="small" color="color.text.subtle">
+                    Paste unstructured legal text to automatically structure a vendor-contract Confluence page, evaluate renewal risk, and sync with Jira.
+                  </Text>
+
+                  <Inline spread="space-between" alignBlock="center">
+                    <Text weight="semibold">Contract Clause Text</Text>
+                    <Button
+                      appearance="subtle"
+                      onClick={() => {
+                        if (!clauseTitle.trim()) setClauseTitle('Linear Enterprise MSA');
+                        setClauseText(SAMPLE_CLAUSE);
+                        setExtractResult(null);
+                      }}
+                    >
+                      Fill Sample Clause
+                    </Button>
+                  </Inline>
+
+                  <Textfield
+                    placeholder="Optional page / vendor title (e.g. Linear Enterprise MSA)"
+                    value={clauseTitle}
+                    onChange={(e) => setClauseTitle(e.target.value)}
+                  />
+
+                  <TextArea
+                    minimumRows={5}
+                    placeholder="Example: This agreement auto-renews annually for $24,000 unless cancelled 60 days prior to March 15, 2027."
+                    value={clauseText}
+                    onChange={(e) => setClauseText(e.target.value)}
+                  />
+
+                  {extractResult?.error && (
+                    <SectionMessage title="Extraction Error" appearance="error">
+                      <Text>{extractResult.error}</Text>
+                    </SectionMessage>
+                  )}
+
+                  {extractResult?.onboarded && (
+                    <SectionMessage title="Extracted & Onboarded" appearance="confirmation">
+                      <Stack space="space.100">
+                        <Text>
+                          Vendor: <Text weight="bold">{extractResult.extracted?.vendorName}</Text> • Cost:{' '}
+                          <Text weight="bold">{money(extractResult.extracted?.annualCost)}/yr</Text> • Renewal:{' '}
+                          <Text weight="bold">{extractResult.extracted?.renewalDate}</Text> • Notice:{' '}
+                          <Text weight="bold">{extractResult.extracted?.noticeDays}d</Text>
+                        </Text>
+                        <Text size="small">
+                          Risk Tier: {extractResult.audit?.riskLevel} ({extractResult.audit?.urgencyScore}/100) • Cutoff:{' '}
+                          {extractResult.audit?.cancellationDeadline}
+                        </Text>
+                        <Inline space="space.150">
+                          {extractResult.confluencePage?.url && (
+                            <Link href={extractResult.confluencePage.url}>
+                              View {extractResult.confluencePage.title}
+                            </Link>
+                          )}
+                          {extractResult.audit?.jiraTicketKey && (
+                            <Link href={`/browse/${extractResult.audit.jiraTicketKey}`}>
+                              Open {extractResult.audit.jiraTicketKey}
+                            </Link>
+                          )}
+                        </Inline>
+                      </Stack>
+                    </SectionMessage>
+                  )}
+                </Stack>
+              </ModalBody>
+              <ModalFooter>
+                <Button
+                  appearance="subtle"
+                  onClick={() => setExtractModalOpen(false)}
+                  isDisabled={extracting}
+                >
+                  Close
+                </Button>
+                <Button
+                  appearance="primary"
+                  onClick={handleExtractAndOnboard}
+                  isLoading={extracting}
+                >
+                  Auto-Extract & Onboard
+                </Button>
+              </ModalFooter>
+            </Modal>
+          )}
+        </ModalTransition>
+
+        {/* 1-Click Generated Email Draft Popup Modal */}
+        <ModalTransition>
+          {draftContract && (
+            <Modal onClose={() => setDraftContract(null)} width="large">
+              <ModalHeader>
+                <ModalTitle>
+                  Cancellation Notice Draft — {draftContract.vendorName}
+                </ModalTitle>
+              </ModalHeader>
+              <ModalBody>
+                <Stack space="space.150">
+                  <Inline space="space.100" alignBlock="center">
+                    <Lozenge appearance="inprogress">READY TO SEND</Lozenge>
+                    <Text size="small" color="color.text.subtle">
+                      Click inside, press Ctrl + A then Ctrl + C to copy.
+                    </Text>
+                  </Inline>
+                  <TextArea
+                    isReadOnly
+                    minimumRows={12}
+                    value={buildCancellationEmail(draftContract)}
+                  />
+                </Stack>
+              </ModalBody>
+              <ModalFooter>
+                <Button appearance="primary" onClick={() => setDraftContract(null)}>
+                  Done
+                </Button>
+              </ModalFooter>
+            </Modal>
+          )}
+        </ModalTransition>
 
         {allContracts.length === 0 ? (
           <Box xcss={sectionStyle}>
@@ -324,25 +810,25 @@ const App = () => {
                 <Heading as="h3">Active Spend by Risk Tier</Heading>
                 {activePieData.length > 0 ? (
                   <Stack space="space.150">
-                    <PieChart
-                      data={activePieData}
-                      colorAccessor="type"
-                      labelAccessor="type"
-                      valueAccessor="value"
-                      showMarkLabels
-                    />
+                    <Box xcss={chartContainerStyle}>
+                      <PieChart
+                        data={activePieData}
+                        colorAccessor="type"
+                        labelAccessor="type"
+                        valueAccessor="value"
+                        colorPalette={pieColorPalette}
+                        showMarkLabels
+                      />
+                    </Box>
                     <Inline space="space.200" alignBlock="center">
-                      {activePieData.map((item) => {
-                        const key = String(item.type || '').toUpperCase();
-                        return (
-                          <Inline key={item.type} space="space.075" alignBlock="center">
-                            <Lozenge appearance={RISK_APPEARANCE[key] || 'default'}>
-                              {item.type}
-                            </Lozenge>
-                            <Text weight="semibold">{money(item.value)}</Text>
-                          </Inline>
-                        );
-                      })}
+                      {allLegendData.map((item) => (
+                        <Inline key={item.type} space="space.075" alignBlock="center">
+                          <Lozenge appearance={RISK_APPEARANCE[item.key] || 'default'}>
+                            {item.type}
+                          </Lozenge>
+                          <Text weight="semibold">{money(item.value)}</Text>
+                        </Inline>
+                      ))}
                     </Inline>
                   </Stack>
                 ) : (
@@ -369,6 +855,13 @@ const App = () => {
                     ))}
                   </Inline>
                 </Inline>
+
+                <Textfield
+                  placeholder="Search vendor or Jira key (e.g. Figma, Data Dog, CLSD-11)..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+
                 <DynamicTable head={head} rows={rows} />
               </Stack>
             </Box>
@@ -395,4 +888,8 @@ ForgeReconciler.render(
     <App />
   </React.StrictMode>
 );
+
+
+
+
 

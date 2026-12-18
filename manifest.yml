@@ -1,30 +1,47 @@
 ﻿modules:
   rovo:agent:
-    - key: contract-renewal-auditor-agent
-      name: ContractGuard Auditor
-      description: Scans Confluence vendor contracts, calculates auto-renewal cutoff deadlines, creates Jira risk alerts, and drafts vendor cancellation or renegotiation notices.
-      prompt: src/prompt.txt
+    - key: contractguard-legal-agent
+      name: ContractGuard Legal
+      description: Legal specialist that scans Confluence vendor contracts, extracts
+        renewal and termination clauses, checks notice cutoffs, and hands off pricing
+        to @ContractGuard CFO.
+      prompt: src/prompt-legal.txt
       conversationStarters:
-        - Audit all vendor contracts and flag renewal risks
-        - Draft a cancellation notice for Cloud Scale Hosting
-        - Draft a rate renegotiation email for Cloud Scale Hosting
+        - Scan all contracts and flag termination clauses
+        - Draft a non-renewal cancellation notice for Cloud Scale
       actions:
         - fetch-vendor-contracts
         - audit-and-track-contract
         - draft-vendor-notice
+
+    - key: contractguard-cfo-agent
+      name: ContractGuard CFO
+      description: Finance and procurement specialist that runs discount math, checks
+        portfolio category overlap, simulates what-if savings, and locks negotiated
+        rates.
+      prompt: src/prompt-cfo.txt
+      conversationStarters:
+        - Calculate an 18% counter-offer for Cloud Scale
+        - Simulate cancelling Cloud Scale and a 15% discount on Data Dog
+      actions:
+        - simulate-renewal-savings
+        - audit-and-track-contract
 
   action:
     - key: fetch-vendor-contracts
       name: Fetch Vendor Contracts from Confluence
       function: fetchContracts
       actionVerb: GET
-      description: Fetches all Confluence pages labeled 'vendor-contract' along with their full body text and URLs.
+      description: Fetches all Confluence pages labeled 'vendor-contract' along with
+        their full body text and URLs.
 
     - key: audit-and-track-contract
       name: Audit Contract Risk and Create Jira Ticket
       function: auditContract
       actionVerb: CREATE
-      description: Calculates exact cancellation cutoff date, assigns risk level (CRITICAL/WARNING/SAFE), saves to storage, and creates a Jira alert ticket.
+      description: Calculates exact cancellation cutoff date, assigns risk level
+        (CRITICAL/WARNING/SAFE), saves to storage, and creates a Jira alert
+        ticket.
       inputs:
         vendorName:
           title: Vendor Name
@@ -61,7 +78,9 @@
       name: Draft Vendor Cancellation or Renegotiation Notice
       function: draftVendorNotice
       actionVerb: CREATE
-      description: Generates a formal vendor non-renewal/cancellation or rate renegotiation notice from stored contract terms and logs it as a comment on the linked Jira alert ticket.
+      description: Generates a formal vendor non-renewal/cancellation or rate
+        renegotiation notice from stored contract terms and logs it as a comment
+        on the linked Jira alert ticket.
       inputs:
         vendorName:
           title: Vendor Name
@@ -73,6 +92,34 @@
           type: string
           required: false
           description: Either 'cancellation' (default) or 'renegotiation'
+
+    - key: simulate-renewal-savings
+      name: Simulate Renewal Savings and Budget Impact
+      function: simulateBudgetFn
+      actionVerb: GET
+      description: Simulates what-if contract cancellations and percentage discounts
+        on stored contracts and returns updated spend, savings, and risk metrics.
+      inputs:
+        cancelVendor:
+          title: Vendor to Cancel
+          type: string
+          required: false
+          description: Optional vendor name to simulate cancelling
+        discountVendor:
+          title: Vendor to Discount
+          type: string
+          required: false
+          description: Optional vendor name to simulate discounting
+        discountPercent:
+          title: Discount Percentage
+          type: number
+          required: false
+          description: Discount percentage from 0 to 100 for discountVendor
+        additionalScenario:
+          title: Additional Scenario
+          type: string
+          required: false
+          description: Optional extra vendor change such as cancel or discount percent
 
   jira:projectPage:
     - key: contract-radar-page
@@ -87,6 +134,20 @@
       function: scheduledAuditFn
       interval: day
 
+  trigger:
+    - key: confluence-page-updated-trigger
+      function: pageUpdatedFn
+      events:
+        - avi:confluence:updated:page
+    - key: jira-comment-war-room
+      function: jira-comment-handler
+      events:
+        - avi:jira:commented:issue
+
+  webtrigger:
+    - key: contractguard-mcp-server
+      function: mcpServerFn
+
   function:
     - key: fetchContracts
       handler: index.fetchContracts
@@ -94,8 +155,16 @@
       handler: index.auditContract
     - key: draftVendorNotice
       handler: index.draftVendorNotice
+    - key: simulateBudgetFn
+      handler: index.simulateBudget
     - key: scheduledAuditFn
       handler: index.scheduledAudit
+    - key: pageUpdatedFn
+      handler: index.onConfluencePageUpdated
+    - key: jira-comment-handler
+      handler: index.onJiraCommentCreated
+    - key: mcpServerFn
+      handler: index.mcpServer
     - key: dashboardResolver
       handler: index.handler
 
@@ -105,6 +174,8 @@ resources:
 
 permissions:
   scopes:
+    - write:comment:confluence
+    - write:page:confluence
     - read:jira-work
     - write:jira-work
     - read:confluence-content.summary
@@ -118,5 +189,10 @@ app:
     memoryMB: 256
     architecture: arm64
   id: ari:cloud:ecosystem::app/f82c9c4d-fa8f-4ed8-8bd6-926af385d1e1
+
+
+
+
+
 
 

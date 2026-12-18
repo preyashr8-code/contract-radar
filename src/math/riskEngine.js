@@ -44,7 +44,7 @@ function calculateUrgency(daysRemaining, cost, noticeDays, isOverdue) {
     reasons.push(`Extreme deadline pressure: only ${formatDays(daysRemaining)} left to cancel.`);
   } else if (daysRemaining <= 14) {
     timePts = 38;
-    reasons.push(`Critical window: ${formatDays(daysRemaining)} until auto-renewal lock-in.`);
+    reasons.push(`Warning window: ${formatDays(daysRemaining)} until auto-renewal lock-in.`);
   } else if (daysRemaining <= 30) {
     timePts = 26;
     reasons.push(`Upcoming deadline in ${formatDays(daysRemaining)}.`);
@@ -127,8 +127,9 @@ export function evaluateContract(contract) {
   const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   const daysRemaining = Math.round((cutoffObj.getTime() - todayUtc) / MS_PER_DAY);
 
+  // Updated threshold: <= 7 days is CRITICAL, 8–45 days is WARNING, > 45 days is SAFE
   let riskLevel = 'SAFE';
-  if (daysRemaining <= 14) riskLevel = 'CRITICAL';
+  if (daysRemaining <= 7) riskLevel = 'CRITICAL';
   else if (daysRemaining <= 45) riskLevel = 'WARNING';
 
   const isOverdue = daysRemaining < 0;
@@ -147,7 +148,6 @@ export function evaluateContract(contract) {
     urgencyBadge = riskLevel === 'SAFE' ? `Safe (${daysRemaining}d)` : `Cancel in ${daysRemaining}d`;
   }
 
-  // Legacy score kept for full compatibility with existing sorting/UI
   const riskScore = Math.round(cost / Math.max(daysRemaining, 1));
   const { urgencyScore, riskReasons } = calculateUrgency(daysRemaining, cost, noticeDays, isOverdue);
 
@@ -182,7 +182,6 @@ export function summarizePortfolio(evaluatedContracts) {
     Safe: 0,
   };
 
-  // Optional category overlap tracker (activates automatically if contracts include `category`)
   const categoryMap = new Map();
 
   for (const item of evaluatedContracts) {
@@ -243,5 +242,122 @@ export function summarizePortfolio(evaluatedContracts) {
     ],
   };
 }
+
+function matchScenarioForVendor(vendorName, scenarios) {
+  const target = String(vendorName || '').trim().toLowerCase();
+  if (!target || !Array.isArray(scenarios)) return null;
+
+  // 1. Exact match first
+  const exact = scenarios.find(
+    (s) => String(s?.vendorName || '').trim().toLowerCase() === target
+  );
+  if (exact) return exact;
+
+  // 2. Substring match in either direction (e.g., "Cloud Scale" matches "Cloud Scale Hosting")
+  return (
+    scenarios.find((s) => {
+      const q = String(s?.vendorName || '').trim().toLowerCase();
+      return q && (target.includes(q) || q.includes(target));
+    }) || null
+  );
+}
+
+/**
+ * Simulates "what-if" renewal actions (cancel or percentage discount) across contracts.
+ * Does not mutate the input contracts or live data.
+ */
+export function simulatePortfolioImpact(contracts, scenarios = []) {
+  const baselineEvaluated = (contracts || []).map((c) => evaluateContract(c));
+  const baselineSummary = summarizePortfolio(baselineEvaluated);
+
+  const simulatedEvaluated = [];
+  const breakdown = [];
+  let totalDollarsSaved = 0;
+
+  for (const base of baselineEvaluated) {
+    const scenario = matchScenarioForVendor(base.vendorName, scenarios);
+    const currentCost = parseCost(base.annualCost);
+    const shouldCancel = Boolean(scenario?.cancel);
+    const rawDiscount = Number(scenario?.discountPercent);
+    const discountPercent =
+      !shouldCancel && Number.isFinite(rawDiscount)
+        ? Math.min(100, Math.max(0, rawDiscount))
+        : 0;
+
+    if (shouldCancel) {
+      totalDollarsSaved += currentCost;
+      breakdown.push({
+        vendorName: base.vendorName,
+        action: 'CANCEL',
+        discountPercent: 0,
+        previousAnnualCost: currentCost,
+        simulatedAnnualCost: 0,
+        dollarsSaved: currentCost,
+        previousRiskLevel: base.riskLevel,
+        simulatedRiskLevel: 'CANCELLED',
+        previousUrgencyScore: base.urgencyScore,
+        simulatedUrgencyScore: 0,
+      });
+      continue;
+    }
+
+    const discountedCost = Math.round(currentCost * (1 - discountPercent / 100));
+    const saved = Math.max(0, currentCost - discountedCost);
+    totalDollarsSaved += saved;
+
+    const reEvaluated = evaluateContract({
+      ...base,
+      annualCost: discountedCost,
+    });
+
+    simulatedEvaluated.push(reEvaluated);
+    breakdown.push({
+      vendorName: base.vendorName,
+      action: discountPercent > 0 ? `DISCOUNT_${discountPercent}%` : 'NO_CHANGE',
+      discountPercent,
+      previousAnnualCost: currentCost,
+      simulatedAnnualCost: discountedCost,
+      dollarsSaved: saved,
+      previousRiskLevel: base.riskLevel,
+      simulatedRiskLevel: reEvaluated.riskLevel,
+      previousUrgencyScore: base.urgencyScore,
+      simulatedUrgencyScore: reEvaluated.urgencyScore,
+    });
+  }
+
+  const simulatedSummary = summarizePortfolio(simulatedEvaluated);
+  const newAnnualSpend = simulatedEvaluated.reduce(
+    (sum, c) => sum + parseCost(c.annualCost),
+    0
+  );
+
+  return {
+    scenariosApplied: scenarios || [],
+    baseline: {
+      annualSpend: baselineSummary.totalSpend,
+      atRiskSpend: baselineSummary.atRiskSpend,
+      criticalCount: baselineSummary.criticalCount,
+      averageUrgencyScore: baselineSummary.averageUrgencyScore,
+      activeContractCount: baselineEvaluated.length,
+    },
+    simulated: {
+      annualSpend: newAnnualSpend,
+      totalDollarsSaved,
+      savingsPercent:
+        baselineSummary.totalSpend > 0
+          ? Number(((totalDollarsSaved / baselineSummary.totalSpend) * 100).toFixed(1))
+          : 0,
+      atRiskSpend: simulatedSummary.atRiskSpend,
+      atRiskReduction: Math.max(0, baselineSummary.atRiskSpend - simulatedSummary.atRiskSpend),
+      criticalCount: simulatedSummary.criticalCount,
+      averageUrgencyScore: simulatedSummary.averageUrgencyScore,
+      urgencyScoreDelta: simulatedSummary.averageUrgencyScore - baselineSummary.averageUrgencyScore,
+      remainingContractCount: simulatedEvaluated.length,
+    },
+    breakdown,
+  };
+}
+
+
 
 
