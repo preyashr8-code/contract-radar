@@ -2,13 +2,12 @@
   rovo:agent:
     - key: contractguard-legal-agent
       name: ContractGuard Legal
-      description: Legal specialist that scans Confluence vendor contracts, extracts
-        renewal and termination clauses, checks notice cutoffs, and hands off pricing
-        to @ContractGuard CFO.
+      description: Legal specialist that scans Confluence vendor contracts, extracts renewal and termination clauses, checks notice cutoffs, verifies SHA-256 audit seals, and hands off pricing to @ContractGuard CFO.
       prompt: src/prompt-legal.txt
       conversationStarters:
-        - Scan all contracts and flag termination clauses
-        - Draft a non-renewal cancellation notice for Cloud Scale
+        - "🚨 Run Full SaaS Breach & Renewal Audit"
+        - "📝 Draft Legal Non-Renewal Notice for #1 Risk"
+        - "🔐 Verify SHA-256 Audit Seals (Cloud Scale & Data Dog)"
       actions:
         - fetch-vendor-contracts
         - audit-and-track-contract
@@ -16,32 +15,30 @@
 
     - key: contractguard-cfo-agent
       name: ContractGuard CFO
-      description: Finance and procurement specialist that runs discount math, checks
-        portfolio category overlap, simulates what-if savings, and locks negotiated
-        rates.
+      description: Ruthless CFO war-room specialist that runs autonomous multi-step defense, scans contracts, verifies SHA-256 audit seals, simulates what-if savings, and executes live Jira counter-offers.
       prompt: src/prompt-cfo.txt
       conversationStarters:
-        - Calculate an 18% counter-offer for Cloud Scale
-        - Simulate cancelling Cloud Scale and a 15% discount on Data Dog
+        - "⚡ Execute Autonomous Audit, Seal Check & Jira Strike"
+        - "⚔️ Counter-Offer & Lock Rate via Rovo"
+        - "🔐 Verify Sealed Savings (Cloud Scale & Data Dog)"
       actions:
+        - fetch-vendor-contracts
         - simulate-renewal-savings
         - audit-and-track-contract
+        - execute-rovo-negotiation
 
   action:
     - key: fetch-vendor-contracts
       name: Fetch Vendor Contracts from Confluence
       function: fetchContracts
       actionVerb: GET
-      description: Fetches all Confluence pages labeled 'vendor-contract' along with
-        their full body text and URLs.
+      description: Fetches all Confluence pages labeled 'vendor-contract' along with their full body text and URLs.
 
     - key: audit-and-track-contract
       name: Audit Contract Risk and Create Jira Ticket
       function: auditContract
       actionVerb: CREATE
-      description: Calculates exact cancellation cutoff date, assigns risk level
-        (CRITICAL/WARNING/SAFE), saves to storage, and creates a Jira alert
-        ticket.
+      description: Calculates exact cancellation cutoff date, assigns risk level (CRITICAL/WARNING/SAFE), saves to storage, and creates a Jira alert ticket.
       inputs:
         vendorName:
           title: Vendor Name
@@ -78,9 +75,7 @@
       name: Draft Vendor Cancellation or Renegotiation Notice
       function: draftVendorNotice
       actionVerb: CREATE
-      description: Generates a formal vendor non-renewal/cancellation or rate
-        renegotiation notice from stored contract terms, logs it as a comment
-        on the linked Jira alert ticket, and dispatches external Slack/email alerts.
+      description: Generates a formal vendor non-renewal/cancellation or rate renegotiation notice from stored contract terms, logs it as a comment on the linked Jira alert ticket, and dispatches external Slack/email alerts.
       inputs:
         vendorName:
           title: Vendor Name
@@ -102,8 +97,7 @@
       name: Simulate Renewal Savings and Budget Impact
       function: simulateBudgetFn
       actionVerb: GET
-      description: Simulates what-if contract cancellations and percentage discounts
-        on stored contracts and returns updated spend, savings, and risk metrics.
+      description: Simulates what-if contract cancellations and percentage discounts on stored contracts and returns updated spend, savings, and risk metrics.
       inputs:
         cancelVendor:
           title: Vendor to Cancel
@@ -125,6 +119,33 @@
           type: string
           required: false
           description: Optional extra vendor change such as cancel or discount percent
+
+    - key: execute-rovo-negotiation
+      name: Execute Benchmark Counter-Offer in Jira
+      function: executeNegotiationFn
+      actionVerb: CREATE
+      description: Posts a formal benchmark counter-offer comment directly onto the linked Jira alert ticket, updates negotiation status, and marks it ready for final rate lock and SHA-256 sealing.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: Jira ticket key to post the counter-offer on (e.g. CLSD-9 or CLSD-11)
+        vendorName:
+          title: Vendor Name
+          type: string
+          required: true
+          description: Vendor name (e.g. Data Dog or Cloud Scale)
+        currentAnnualCost:
+          title: Current Annual Cost USD
+          type: number
+          required: true
+          description: Current annual contract cost in USD
+        proposedAnnualCost:
+          title: Proposed Counter-Offer USD
+          type: number
+          required: true
+          description: Target negotiated annual rate in USD
 
   jira:projectPage:
     - key: contract-radar-page
@@ -162,6 +183,8 @@
       handler: index.draftVendorNotice
     - key: simulateBudgetFn
       handler: index.simulateBudget
+    - key: executeNegotiationFn
+      handler: index.executeRovoNegotiation
     - key: scheduledAuditFn
       handler: index.scheduledAudit
     - key: pageUpdatedFn

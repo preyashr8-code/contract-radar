@@ -2254,3 +2254,70 @@ resolver.define('extractAndOnboardClause', async ({ payload }) => {
 });
 
 export const handler = resolver.getDefinitions();
+
+export const executeRovoNegotiation = async (payload = {}) => {
+  const issueKey = String(payload.issueKey || '').trim().toUpperCase();
+  const vendorName = String(payload.vendorName || 'Vendor').trim();
+  const currentCost = Number(payload.currentAnnualCost || 0);
+  const proposedCost = Number(payload.proposedAnnualCost || 0);
+
+  if (!issueKey) {
+    return { ok: false, error: 'Missing required issueKey (e.g. CLSD-9).' };
+  }
+
+  const savings = Math.max(0, currentCost - proposedCost);
+  const pct = currentCost > 0 ? ((savings / currentCost) * 100).toFixed(1) : '0.0';
+  const fmt = (n) => `$${Number(n || 0).toLocaleString('en-US')}`;
+  const timestamp = new Date().toISOString();
+
+  const commentText = [
+    `⚔️ CONTRACTGUARD ROVO — BENCHMARK COUNTER-OFFER EXECUTED`,
+    `Vendor: ${vendorName}`,
+    `Current Rate: ${fmt(currentCost)}/yr`,
+    `Proposed Locked Rate: ${fmt(proposedCost)}/yr (${pct}% off — Saving ${fmt(savings)}/yr)`,
+    `Terms: 1-year renewal term only. Multi-year non-cancellable lock-in declined.`,
+    `Status: READY FOR FINAL RATE LOCK & SHA-256 SEAL`,
+    `Executed At (UTC): ${timestamp}`,
+  ].join('\n');
+
+  const body = {
+    body: {
+      type: 'doc',
+      version: 1,
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: commentText }],
+        },
+      ],
+    },
+  };
+
+  const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    return {
+      ok: false,
+      issueKey,
+      error: `Failed to post Jira comment (${res.status}): ${errText}`,
+    };
+  }
+
+  return {
+    ok: true,
+    issueKey,
+    vendorName,
+    proposedAnnualCost: proposedCost,
+    annualSavings: savings,
+    discountPercent: Number(pct),
+    status: 'READY_FOR_SHA256_SEAL',
+    summary: `✅ EXECUTED IN JIRA [${issueKey}]: Posted Benchmark Counter-Offer (${fmt(
+      proposedCost
+    )}/yr — Saving ${fmt(savings)}/yr). 🔐 Ready for Final Rate Lock & SHA-256 Seal.`,
+  };
+};
